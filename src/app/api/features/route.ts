@@ -1,217 +1,284 @@
-import { z } from "zod";
-import { getSessionUser } from "@/lib/auth";
-import { campusFeatureTypes } from "@/lib/campus-features";
-import { getDatabase } from "@/lib/db";
-import { errorResponse } from "@/lib/http";
-import { NextResponse } from "next/server";
 
-export const runtime = "nodejs";
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/db";
+import { getSessionUser } from "@/lib/auth";
+import { campusFeatureTypes, type CampusFeatureType } from "@/lib/campus-features";
+
+export const dynamic = "force-dynamic";
+
+const toDbType = (type: string) => type.replaceAll("-", "_");
+const toUiType = (type: string) => type.replaceAll("_", "-") as CampusFeatureType;
 
 const createEntrySchema = z.object({
   type: z.enum(campusFeatureTypes),
-  title: z.string().trim().min(3).max(140),
-  body: z.string().trim().min(4).max(4000),
-  subject: z.string().trim().max(100).optional(),
-  semester: z.number().int().min(1).max(8).optional(),
-  tags: z.array(z.string().trim().min(1).max(30)).max(8).default([]),
+  title: z.string().trim().min(3).max(160),
+  body: z.string().trim().min(1).max(20000),
+  subject: z.string().trim().max(120).optional(),
+  semester: z.coerce.number().int().min(1).max(8).optional(),
+  tags: z.array(z.string().trim().min(1).max(30)).max(12).default([]),
   dueAt: z.string().datetime().optional(),
-  options: z.array(z.string().trim().min(1).max(180)).max(8).default([]),
-  correctIndex: z.number().int().min(0).optional(),
+  options: z.array(z.string().trim().min(1).max(300)).max(8).default([]),
+  correctIndex: z.number().int().min(0).max(7).optional(),
   anonymous: z.boolean().default(false),
-}).superRefine((entry, context) => {
+}).superRefine((data, ctx) => {
   if (
-    ["notes-exchange", "verified-resources", "lab-repository"].includes(entry.type) &&
-    (!entry.subject || !entry.semester)
+    ["notes-exchange", "verified-resources", "lab-repository"].includes(data.type) &&
+    (!data.subject || !data.semester)
   ) {
-    context.addIssue({
+    ctx.addIssue({
       code: "custom",
-      message: "Add the subject and semester for this resource.",
+      message: "Subject and semester are required for this feature.",
       path: ["subject"],
     });
   }
-  if (entry.type === "campus-polls" && entry.options.length < 2) {
-    context.addIssue({
+
+  if (data.type === "campus-polls" && data.options.length < 2) {
+    ctx.addIssue({
       code: "custom",
-      message: "A poll needs at least two answer choices.",
+      message: "A poll must have at least two options.",
       path: ["options"],
     });
   }
-  if (entry.type === "question-bank" && entry.options.length > 0) {
-    if (entry.options.length < 2 || entry.correctIndex === undefined) {
-      context.addIssue({
+
+  if (data.type === "question-bank" && data.options.length > 0) {
+    if (data.options.length < 2) {
+      ctx.addIssue({
         code: "custom",
-        message: "A practice question needs at least two choices and a correct answer.",
+        message: "A question must have at least two options.",
         path: ["options"],
       });
-    } else if (entry.correctIndex >= entry.options.length) {
-      context.addIssue({
+    }
+
+    if (
+      data.correctIndex === undefined ||
+      data.correctIndex >= data.options.length
+    ) {
+      ctx.addIssue({
         code: "custom",
-        message: "Choose a correct answer from the listed choices.",
+        message: "Select a valid correct answer.",
         path: ["correctIndex"],
       });
     }
   }
-  if (entry.type === "doubt-box" && !entry.anonymous) {
-    context.addIssue({
-      code: "custom",
-      message: "Doubts are anonymous to other students.",
-      path: ["anonymous"],
-    });
-  }
 });
 
-function serialize(document: Record<string, unknown>, userId?: string) {
-  const votes = Array.isArray(document.votes) ? document.votes : [];
-  const ratings = Array.isArray(document.ratings) ? document.ratings : [];
-  const bookmarks = Array.isArray(document.bookmarks) ? document.bookmarks : [];
-  const helpfulBy = Array.isArray(document.helpfulBy) ? document.helpfulBy : [];
-  const interestedBy = Array.isArray(document.interestedBy) ? document.interestedBy : [];
-  const file = document.file && typeof document.file === "object"
-    ? document.file as Record<string, unknown>
+function parseJsonArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+function serialize(entry: any, userId?: string) {
+  const votes = parseJsonArray<{ userId: string; option: number }>(entry.votes);
+  const ratings = parseJsonArray<{ userId: string; value: number }>(entry.ratings);
+
+  const userRating = userId
+    ? ratings.find((rating) => rating.userId === userId)?.value
+    : undefined;
+
+  const userVote = userId
+    ? votes.find((vote) => vote.userId === userId)?.option
     : undefined;
 
   return {
-    id: String(document._id),
-    type: document.type,
-    title: String(document.title),
-    body: String(document.body),
-    subject: typeof document.subject === "string" ? document.subject : undefined,
-    semester: typeof document.semester === "number" ? document.semester : undefined,
-    tags: Array.isArray(document.tags) ? document.tags : [],
-    dueAt: document.dueAt instanceof Date ? document.dueAt.toISOString() : undefined,
-    options: Array.isArray(document.options) ? document.options : [],
-    authorName: document.anonymous === true ? "Anonymous student" : String(document.authorName),
-    authorRole: document.authorRole,
-    anonymous: document.anonymous === true,
-    verified: document.verified === true,
-    createdAt: new Date(document.createdAt as Date).toISOString(),
-    bookmarked: userId ? bookmarks.includes(userId) : false,
-    rating: ratings.length
-      ? ratings.reduce((sum: number, rating: { value: number }) => sum + rating.value, 0) / ratings.length
-      : undefined,
-    votes: document.type === "campus-polls" && userId &&
-      votes.some((vote: { userId: string }) => vote.userId === userId)
-      ? (document.options as string[]).map((_, index) =>
-          votes.filter((vote: { option: number }) => vote.option === index).length,
-        )
-      : undefined,
-    userVote: userId
-      ? votes.find((vote: { userId: string; option: number }) => vote.userId === userId)?.option
-      : undefined,
-    helpfulCount: helpfulBy.length,
-    interestedCount: interestedBy.length,
-    userInterested: userId ? interestedBy.includes(userId) : false,
-    completed: userId
-      ? Array.isArray(document.completedBy) && document.completedBy.includes(userId)
-      : false,
-    file: file
+    id: entry.id,
+    type: toUiType(entry.type),
+    title: entry.title,
+    body: entry.body,
+    subject: entry.subject ?? undefined,
+    semester: entry.semester ?? undefined,
+    tags: entry.tags ?? [],
+    dueAt: entry.dueAt?.toISOString(),
+    options: entry.options ?? [],
+    authorName: entry.anonymous ? "Anonymous student" : entry.author?.name ?? "Unknown",
+    authorRole: entry.author?.role ?? "student",
+    anonymous: entry.anonymous,
+    verified: entry.verified,
+    createdAt: entry.createdAt.toISOString(),
+    bookmarked: userId ? entry.bookmarks.includes(userId) : false,
+    rating: userRating,
+    votes: entry.options.map(
+      (_: string, index: number) =>
+        votes.filter((vote) => vote.option === index).length,
+    ),
+    userVote,
+    helpfulCount: entry.helpfulBy.length,
+    interestedCount: entry.interestedBy.length,
+    userInterested: userId ? entry.interestedBy.includes(userId) : false,
+    completed: userId ? entry.completedBy.includes(userId) : false,
+    file: entry.file
       ? {
-          id: String(file.id),
-          name: String(file.name),
-          contentType: String(file.contentType),
-          size: Number(file.size),
+          id: entry.file.id,
+          name: entry.file.name,
+          contentType: entry.file.contentType,
+          size: entry.file.size,
         }
       : undefined,
   };
 }
 
-export async function GET(request: Request) {
+function getEntryInclude() {
+  return {
+    author: {
+      select: {
+        id: true,
+        name: true,
+        role: true,
+      },
+    },
+    file: {
+      select: {
+        id: true,
+        name: true,
+        contentType: true,
+        size: true,
+      },
+    },
+  };
+}
+
+export async function GET(request: NextRequest) {
   try {
-    const url = new URL(request.url);
-    const typeParam = url.searchParams.get("type");
-    const typeResult = typeParam ? z.enum(campusFeatureTypes).safeParse(typeParam) : undefined;
-    if (typeResult && !typeResult.success) {
-      return NextResponse.json({ error: "Choose a valid feature." }, { status: 400 });
-    }
+    const session = await getSessionUser();
+    const userId = session?.id;
 
-    const semester = url.searchParams.get("semester");
-    const semesterNumber = semester ? Number(semester) : undefined;
-    if (semesterNumber !== undefined && (!Number.isInteger(semesterNumber) || semesterNumber < 1 || semesterNumber > 8)) {
-      return NextResponse.json({ error: "Choose a semester from 1 to 8." }, { status: 400 });
-    }
+    const params = request.nextUrl.searchParams;
+    const requestedType = params.get("type");
+    const semesterParam = params.get("semester");
+    const search = params.get("q")?.trim();
 
-    const search = url.searchParams.get("q")?.trim().slice(0, 100);
-    const filter: Record<string, unknown> = {};
-    if (typeResult?.success) {
-      if (typeResult.data === "notes-of-week") {
-        filter.type = "notes-exchange";
-      } else if (typeResult.data === "smart-search") {
-        filter.type = { $in: ["notes-exchange", "lab-repository", "question-bank", "verified-resources"] };
-      } else if (typeResult.data === "verified-resources") {
-        filter.type = { $in: ["notes-exchange", "lab-repository", "question-bank", "verified-resources"] };
-      } else {
-        filter.type = typeResult.data;
+    const where: any = {};
+
+    if (requestedType === "notes-of-week") {
+      where.type = "notes_exchange";
+      where.createdAt = {
+        gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+      };
+    } else if (requestedType === "smart-search") {
+      where.type = {
+        in: [
+          "notes_exchange",
+          "lab_repository",
+          "question_bank",
+          "verified_resources",
+        ],
+      };
+    } else if (requestedType === "verified-resources") {
+      where.type = {
+        in: [
+          "notes_exchange",
+          "lab_repository",
+          "question_bank",
+          "verified_resources",
+        ],
+      };
+
+      if (session?.role !== "teacher") {
+        where.verified = true;
       }
+    } else if (requestedType) {
+      if (!campusFeatureTypes.includes(requestedType as CampusFeatureType)) {
+        return NextResponse.json(
+          { error: "Invalid feature type." },
+          { status: 400 },
+        );
+      }
+
+      where.type = toDbType(requestedType);
     }
-    const user = await getSessionUser();
-    if (typeResult?.success && typeResult.data === "verified-resources" && user?.role !== "teacher") {
-      filter.verified = true;
+
+    if (semesterParam) {
+      const semester = Number(semesterParam);
+
+      if (!Number.isInteger(semester) || semester < 1 || semester > 8) {
+        return NextResponse.json(
+          { error: "Invalid semester." },
+          { status: 400 },
+        );
+      }
+
+      where.semester = semester;
     }
-    if (typeResult?.success && typeResult.data === "notes-of-week") {
-      filter.createdAt = { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) };
-    }
-    if (semesterNumber) filter.semester = semesterNumber;
+
     if (search) {
-      const safeSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      filter.$or = [
-        { title: { $regex: safeSearch, $options: "i" } },
-        { body: { $regex: safeSearch, $options: "i" } },
-        { subject: { $regex: safeSearch, $options: "i" } },
-        { tags: { $regex: safeSearch, $options: "i" } },
+      where.OR = [
+        { title: { contains: search, mode: "insensitive" } },
+        { body: { contains: search, mode: "insensitive" } },
+        { subject: { contains: search, mode: "insensitive" } },
+        { tags: { has: search } },
       ];
     }
 
-    const documents = await (await getDatabase())
-      .collection("campus_hub_entries")
-      .find(filter)
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .toArray();
-    return NextResponse.json({ entries: documents.map((document) => serialize(document, user?.id)) });
+    const entries = await prisma.campusEntry.findMany({
+      where,
+      include: getEntryInclude(),
+      orderBy: { createdAt: "desc" },
+      take: 100,
+    });
+
+    return NextResponse.json({
+      entries: entries.map((entry) => serialize(entry, userId)),
+    });
   } catch (error) {
-    return errorResponse(error);
+    console.error("GET features error:", error);
+    return NextResponse.json(
+      { error: "Unable to load features." },
+      { status: 500 },
+    );
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
-    const user = await getSessionUser();
-    if (!user) {
-      return NextResponse.json({ error: "Sign in to share something with the hub." }, { status: 401 });
+    const session = await getSessionUser();
+
+    if (!session?.id) {
+      return NextResponse.json(
+        { error: "Please sign in to create a post." },
+        { status: 401 },
+      );
     }
 
-    const parsed = createEntrySchema.safeParse(await request.json());
+    const body = await request.json();
+    const parsed = createEntrySchema.safeParse(body);
+
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message ?? "Check the post details." },
+        {
+          error: "Please check the submitted information.",
+          details: parsed.error.flatten(),
+        },
         { status: 400 },
       );
     }
 
-    const input = parsed.data;
-    const document = {
-      ...input,
-      ...(input.dueAt ? { dueAt: new Date(input.dueAt) } : {}),
-      authorId: user.id,
-      authorName: user.name,
-      authorRole: user.role,
-      anonymous: input.type === "doubt-box",
-      verified: false,
-      votes: [],
-      bookmarks: [],
-      ratings: [],
-      helpfulBy: [],
-      interestedBy: [],
-      completedBy: [],
-      createdAt: new Date(),
-    };
-    const collection = (await getDatabase()).collection("campus_hub_entries");
-    const result = await collection.insertOne(document);
+    const data = parsed.data;
+
+    const entry = await prisma.campusEntry.create({
+      data: {
+        type: toDbType(data.type) as any,
+        title: data.title,
+        body: data.body,
+        subject: data.subject || null,
+        semester: data.semester ?? null,
+        tags: data.tags,
+        dueAt: data.dueAt ? new Date(data.dueAt) : null,
+        options: data.options,
+        correctIndex: data.correctIndex ?? null,
+        anonymous: data.type === "doubt-box" ? true : data.anonymous,
+        authorId: session.id,
+      },
+      include: getEntryInclude(),
+    });
+
     return NextResponse.json(
-      { entry: serialize({ ...document, _id: result.insertedId }, user.id) },
+      { entry: serialize(entry, session.id) },
       { status: 201 },
     );
   } catch (error) {
-    return errorResponse(error);
+    console.error("POST features error:", error);
+    return NextResponse.json(
+      { error: "Unable to create this post." },
+      { status: 500 },
+    );
   }
 }

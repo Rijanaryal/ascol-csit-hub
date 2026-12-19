@@ -44,27 +44,42 @@ model User {
 }
 
 model CampusEntry {
-  id          String        @id @default(cuid())
-  type        EntryType
-  title       String
-  body        String        @db.Text
-  subject     String?
-  semester    Int?
-  tags        String[]      @default([])
-  dueAt       DateTime?
-  options     String[]      @default([])
-  anonymous   Boolean       @default(false)
-  verified    Boolean       @default(false)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-  authorId    String
-  author      User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  id           String    @id @default(cuid())
+  type         EntryType
+  title        String
+  body         String    @db.Text
+  subject      String?
+  semester     Int?
+  tags         String[]  @default([])
+  dueAt        DateTime?
+  options      String[]  @default([])
+  correctIndex Int?
+  anonymous    Boolean   @default(false)
+  verified     Boolean   @default(false)
+  verifiedBy   String?
+  verifiedAt   DateTime?
+
+  // Community interactions
+  bookmarks    String[] @default([])
+  votes        Json     @default("[]")
+  ratings      Json     @default("[]")
+  helpfulBy    String[] @default([])
+  interestedBy String[] @default([])
+  completedBy  String[] @default([])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  authorId String
+  author   User   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
   file        ResourceFile?
   assignments Assignment[]
 
   @@index([type, createdAt])
   @@index([semester, type])
   @@index([authorId, createdAt])
+  @@index([verified, createdAt])
 }
 
 model ResourceFile {
