@@ -1,0 +1,111 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  student
+  teacher
+}
+
+enum EntryType {
+  semester_companion
+  notes_exchange
+  question_bank
+  csit_community
+  learning_streaks
+  opportunities
+  smart_search
+  doubt_box
+  senior_connect
+  notes_of_week
+  verified_resources
+  lab_repository
+  tech_events
+  lost_found
+  campus_polls
+}
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  passwordHash String
+  role         UserRole      @default(student)
+  semester     Int?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  entries      CampusEntry[]
+  assignments  Assignment[]  @relation("AssignmentTeacher")
+}
+
+model CampusEntry {
+  id          String        @id @default(cuid())
+  type        EntryType
+  title       String
+  body        String        @db.Text
+  subject     String?
+  semester    Int?
+  tags        String[]      @default([])
+  dueAt       DateTime?
+  options     String[]      @default([])
+  anonymous   Boolean       @default(false)
+  verified    Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  authorId    String
+  author      User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  file        ResourceFile?
+  assignments Assignment[]
+
+  @@index([type, createdAt])
+  @@index([semester, type])
+  @@index([authorId, createdAt])
+}
+
+model ResourceFile {
+  id          String      @id @default(cuid())
+  entryId     String      @unique
+  entry       CampusEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  name        String
+  contentType String
+  size        Int
+  data        Bytes
+  uploadedAt  DateTime    @default(now())
+}
+
+model Assignment {
+  id          String           @id @default(cuid())
+  title       String
+  subject     String           @default("General")
+  description String           @db.Text
+  semester    Int
+  published   Boolean          @default(false)
+  dueAt       DateTime?
+  teacherId   String
+  teacher     User             @relation("AssignmentTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
+  files       AssignmentFile[]
+  entryId     String?
+  entry       CampusEntry?     @relation(fields: [entryId], references: [id], onDelete: SetNull)
+  createdAt   DateTime         @default(now())
+
+  @@index([semester, published])
+  @@index([teacherId, createdAt])
+}
+
+model AssignmentFile {
+  id           String     @id @default(cuid())
+  assignmentId String
+  assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  name         String
+  contentType  String
+  size         Int
+  data         Bytes
+  uploadedAt   DateTime   @default(now())
+
+  @@index([assignmentId])
+}

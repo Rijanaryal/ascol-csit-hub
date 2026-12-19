@@ -1,58 +1,85 @@
+
 import { getSessionUser } from "@/lib/auth";
 import type { Assignment } from "@/lib/assignment-types";
-import { getDatabase } from "@/lib/db";
+import { prisma } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import { NextResponse } from "next/server";
 
-function serializeAssignment(document: Record<string, unknown>): Assignment {
-  const files = Array.isArray(document.files) ? document.files : [];
-  return {
-    id: String(document._id),
-    title: String(document.title),
-    subject: String(document.subject),
-    semester: Number(document.semester),
-    description: String(document.description ?? ""),
-    teacherName: String(document.teacherName),
-    createdAt: new Date(document.createdAt as Date).toISOString(),
-    publishedAt: document.publishedAt
-      ? new Date(document.publishedAt as Date).toISOString()
-      : new Date(document.createdAt as Date).toISOString(),
-    dueDate: document.dueDate
-      ? new Date(document.dueDate as Date).toISOString()
-      : undefined,
-    files: files.map((value) => {
-      const file = value as Record<string, unknown>;
-      return {
-        id: String(file.id),
-        name: String(file.name),
-        contentType: String(file.contentType),
-        size: Number(file.size),
-      };
-    }),
-    published: true,
-  };
-}
+export const runtime = "nodejs";
 
 export async function GET() {
   try {
     const user = await getSessionUser();
+
     if (!user || user.role !== "student") {
-      return NextResponse.json({ error: "Student sign-in is required." }, { status: 401 });
+      return NextResponse.json(
+        { error: "Student sign-in is required." },
+        { status: 401 },
+      );
     }
+
     if (!user.semester) {
       return NextResponse.json(
-        { error: "Your account needs a semester before assignments can be shown." },
+        {
+          error:
+            "Your account needs a semester before assignments can be shown.",
+        },
         { status: 403 },
       );
     }
-    const documents = await (await getDatabase())
-      .collection("assignments")
-      .find({ published: true, semester: user.semester })
-      .sort({ publishedAt: -1 })
-      .toArray();
+
+    const documents = await prisma.assignment.findMany({
+      where: {
+        published: true,
+        semester: user.semester,
+      },
+      include: {
+        teacher: {
+          select: {
+            name: true,
+          },
+        },
+        entry: {
+          select: {
+            subject: true,
+          },
+        },
+        files: {
+          select: {
+            id: true,
+            name: true,
+            contentType: true,
+            size: true,
+          },
+        },
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+    });
+
+    const assignments: Assignment[] = documents.map((document) => ({
+      id: document.id,
+      title: document.title,
+      subject: document.entry?.subject ?? "General",
+      semester: document.semester,
+      description: document.description,
+      teacherName: document.teacher.name,
+      createdAt: document.createdAt.toISOString(),
+      publishedAt: document.createdAt.toISOString(),
+      dueDate: document.dueAt?.toISOString(),
+      files: document.files.map((file) => ({
+        id: file.id,
+        name: file.name,
+        contentType: file.contentType,
+        size: file.size,
+      })),
+      published: true,
+    }));
+
     return NextResponse.json({
       semester: user.semester,
-      assignments: documents.map(serializeAssignment),
+      assignments,
     });
   } catch (error) {
     return errorResponse(error);

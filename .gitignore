@@ -1,8 +1,8 @@
-node_modules/
-.next/
-out/
-dist/
-coverage/
-*.tsbuildinfo
-.env*
-!.env.example
+node_modules
+.next
+out
+.env
+.env.local
+.env.*.local
+generated
+*.log

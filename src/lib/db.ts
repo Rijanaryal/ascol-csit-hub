@@ -1,26 +1,25 @@
-import { GridFSBucket, MongoClient } from "mongodb";
+import { PrismaClient } from "../../generated/prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
 
-let clientPromise: Promise<MongoClient> | undefined;
+const globalForPrisma = globalThis as unknown as {
+  prisma: PrismaClient | undefined;
+};
 
-export async function getDatabase() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) {
-    throw new Error("MONGODB_URI is not configured. Add it to .env.local.");
+function createPrismaClient() {
+  const connectionString = process.env.DATABASE_URL;
+
+  if (!connectionString) {
+    throw new Error("DATABASE_URL is not configured.");
   }
-  if (!clientPromise) {
-    clientPromise = new MongoClient(uri).connect().catch((error: unknown) => {
-      clientPromise = undefined;
-      throw error;
-    });
-  }
-  const connectedClient = await clientPromise;
-  return connectedClient.db(process.env.MONGODB_DATABASE || "ascol_csit_hub");
+
+  return new PrismaClient({
+    adapter: new PrismaPg({ connectionString }),
+  });
 }
 
-export async function getUploadsBucket() {
-  return new GridFSBucket(await getDatabase(), { bucketName: "assignment_files" });
-}
+export const prisma =
+  globalForPrisma.prisma ?? createPrismaClient();
 
-export async function getResourceFilesBucket() {
-  return new GridFSBucket(await getDatabase(), { bucketName: "campus_resource_files" });
+if (process.env.NODE_ENV !== "production") {
+  globalForPrisma.prisma = prisma;
 }

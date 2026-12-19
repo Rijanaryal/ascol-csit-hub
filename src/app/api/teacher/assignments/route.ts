@@ -1,8 +1,8 @@
-import { ObjectId } from "mongodb";
+
 import { z } from "zod";
 import { getSessionUser } from "@/lib/auth";
 import type { Assignment } from "@/lib/assignment-types";
-import { getDatabase } from "@/lib/db";
+import { prisma } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import { NextResponse } from "next/server";
 
@@ -16,46 +16,78 @@ const assignmentSchema = z.object({
   dueDate: z.string().datetime().optional(),
 });
 
-function serializeAssignment(document: Record<string, unknown>): Assignment {
-  const files = Array.isArray(document.files) ? document.files : [];
+function serializeAssignment(document: {
+  id: string;
+  title: string;
+  subject: string;
+  semester: number;
+  description: string;
+  teacher: { name: string };
+  createdAt: Date;
+  dueAt: Date | null;
+  published: boolean;
+  files: {
+    id: string;
+    name: string;
+    contentType: string;
+    size: number;
+  }[];
+}): Assignment {
   return {
-    id: String(document._id),
-    title: String(document.title),
-    subject: String(document.subject),
-    semester: Number(document.semester),
-    description: String(document.description ?? ""),
-    teacherName: String(document.teacherName),
-    createdAt: new Date(document.createdAt as Date).toISOString(),
-    dueDate: document.dueDate
-      ? new Date(document.dueDate as Date).toISOString()
-      : undefined,
-    files: files.map((value) => {
-      const file = value as Record<string, unknown>;
-      return {
-        id: String(file.id),
-        name: String(file.name),
-        contentType: String(file.contentType),
-        size: Number(file.size),
-      };
-    }),
-    published: document.published === true,
+    id: document.id,
+    title: document.title,
+    subject: document.subject,
+    semester: document.semester,
+    description: document.description,
+    teacherName: document.teacher.name,
+    createdAt: document.createdAt.toISOString(),
+    dueDate: document.dueAt?.toISOString(),
+    files: document.files.map((file) => ({
+      id: file.id,
+      name: file.name,
+      contentType: file.contentType,
+      size: file.size,
+    })),
+    published: document.published,
   };
 }
 
 export async function GET() {
   try {
     const user = await getSessionUser();
+
     if (!user || user.role !== "teacher") {
-      return NextResponse.json({ error: "Teacher sign-in is required." }, { status: 401 });
+      return NextResponse.json(
+        { error: "Teacher sign-in is required." },
+        { status: 401 },
+      );
     }
 
-    const database = await getDatabase();
-    const documents = await database
-      .collection("assignments")
-      .find({ teacherId: user.id })
-      .sort({ createdAt: -1 })
-      .toArray();
-    return NextResponse.json({ assignments: documents.map(serializeAssignment) });
+    const assignments = await prisma.assignment.findMany({
+      where: {
+        teacherId: user.id,
+      },
+      include: {
+        teacher: {
+          select: { name: true },
+        },
+        files: {
+          select: {
+            id: true,
+            name: true,
+            contentType: true,
+            size: true,
+          },
+        },
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+    });
+
+    return NextResponse.json({
+      assignments: assignments.map(serializeAssignment),
+    });
   } catch (error) {
     return errorResponse(error);
   }
@@ -64,32 +96,62 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const user = await getSessionUser();
+
     if (!user || user.role !== "teacher") {
-      return NextResponse.json({ error: "Teacher sign-in is required." }, { status: 401 });
+      return NextResponse.json(
+        { error: "Teacher sign-in is required." },
+        { status: 401 },
+      );
     }
 
-    const parsed = assignmentSchema.safeParse(await request.json());
+    const parsed = assignmentSchema.safeParse(
+      await request.json(),
+    );
+
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message ?? "Check the assignment details." },
+        {
+          error:
+            parsed.error.issues[0]?.message ??
+            "Check the assignment details.",
+        },
         { status: 400 },
       );
     }
 
-    const database = await getDatabase();
-    const assignment = {
-      ...parsed.data,
-      semester: parsed.data.semester,
-      ...(parsed.data.dueDate ? { dueDate: new Date(parsed.data.dueDate) } : {}),
-      teacherId: user.id,
-      teacherName: user.name,
-      files: [],
-      published: false,
-      createdAt: new Date(),
-    };
-    const result = await database.collection("assignments").insertOne(assignment);
+    const input = parsed.data;
+
+    const assignment = await prisma.assignment.create({
+      data: {
+        title: input.title,
+        subject: input.subject,
+        semester: input.semester,
+        description: input.description,
+        dueAt: input.dueDate
+          ? new Date(input.dueDate)
+          : null,
+        teacherId: user.id,
+        published: false,
+      },
+      include: {
+        teacher: {
+          select: { name: true },
+        },
+        files: {
+          select: {
+            id: true,
+            name: true,
+            contentType: true,
+            size: true,
+          },
+        },
+      },
+    });
+
     return NextResponse.json(
-      { assignment: serializeAssignment({ ...assignment, _id: new ObjectId(result.insertedId) }) },
+      {
+        assignment: serializeAssignment(assignment),
+      },
       { status: 201 },
     );
   } catch (error) {

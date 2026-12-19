@@ -39,7 +39,7 @@ export default function Footer() {
           <span className="footer-note-icon">✳</span>
           <p>
             
-           
+            
             <strong>ASCOL CSIT community.</strong>
           </p>
         </div>

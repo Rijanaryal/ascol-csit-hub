@@ -1,7 +1,9 @@
-import { ObjectId } from "mongodb";
 import { z } from "zod";
-import { assertAuthConfigured, createSession, verifyPassword, type UserRole } from "@/lib/auth";
-import { getDatabase } from "@/lib/db";
+import {
+  createSession,
+  verifyPassword,
+} from "@/lib/auth";
+import { prisma } from "@/lib/db";
 import { errorResponse } from "@/lib/http";
 import { NextResponse } from "next/server";
 
@@ -16,35 +18,44 @@ const loginSchema = z.object({
 export async function POST(request: Request) {
   try {
     const parsed = loginSchema.safeParse(await request.json());
+
     if (!parsed.success) {
-      return NextResponse.json({ error: "Enter a valid email and password." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Enter a valid email and password." },
+        { status: 400 },
+      );
     }
 
     const { email, password, role } = parsed.data;
-    assertAuthConfigured();
-    const database = await getDatabase();
-    const user = await database.collection("users").findOne({
-      email: email.toLowerCase(),
-      role,
+
+    const user = await prisma.user.findUnique({
+      where: {
+        email: email.toLowerCase(),
+      },
     });
 
     if (
       !user ||
-      typeof user.passwordHash !== "string" ||
+      user.role !== role ||
       !(await verifyPassword(password, user.passwordHash))
     ) {
-      return NextResponse.json({ error: "Email or password is incorrect." }, { status: 401 });
+      return NextResponse.json(
+        { error: "Email or password is incorrect." },
+        { status: 401 },
+      );
     }
 
     await createSession({
-      id: (user._id as ObjectId).toString(),
+      id: user.id,
       name: user.name,
       email: user.email,
-      role: user.role as UserRole,
-      semester: user.semester,
+      role: user.role,
+      semester: user.semester ?? undefined,
     });
 
-    return NextResponse.json({ role });
+    return NextResponse.json({
+      role: user.role,
+    });
   } catch (error) {
     return errorResponse(error);
   }

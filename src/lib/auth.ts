@@ -13,26 +13,24 @@ export type SessionUser = {
 };
 
 const cookieName = "ascol_session";
-const sessionLifetimeSeconds = 60 * 60 * 24 * 7;
+const lifetime = 60 * 60 * 24 * 7;
 
-function getSessionSecret() {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret || Buffer.byteLength(secret) < 32) {
-    throw new Error("AUTH_SECRET must be set to at least 32 characters in .env.local.");
+function secret() {
+  const value = process.env.AUTH_SECRET;
+
+  if (!value || Buffer.byteLength(value) < 32) {
+    throw new Error("AUTH_SECRET must contain at least 32 characters.");
   }
-  return new TextEncoder().encode(secret);
-}
 
-export function assertAuthConfigured() {
-  getSessionSecret();
+  return new TextEncoder().encode(value);
 }
 
 export async function hashPassword(password: string) {
   return bcrypt.hash(password, 12);
 }
 
-export async function verifyPassword(password: string, passwordHash: string) {
-  return bcrypt.compare(password, passwordHash);
+export async function verifyPassword(password: string, hash: string) {
+  return bcrypt.compare(password, hash);
 }
 
 export async function createSession(user: SessionUser) {
@@ -45,25 +43,26 @@ export async function createSession(user: SessionUser) {
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(user.id)
     .setIssuedAt()
-    .setExpirationTime(`${sessionLifetimeSeconds}s`)
-    .sign(getSessionSecret());
+    .setExpirationTime(`${lifetime}s`)
+    .sign(secret());
 
-  const cookieStore = await cookies();
-  cookieStore.set(cookieName, token, {
+  (await cookies()).set(cookieName, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: sessionLifetimeSeconds,
+    maxAge: lifetime,
   });
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {
   const token = (await cookies()).get(cookieName)?.value;
+
   if (!token) return null;
 
   try {
-    const { payload } = await jwtVerify(token, getSessionSecret());
+    const { payload } = await jwtVerify(token, secret());
+
     if (
       typeof payload.sub !== "string" ||
       typeof payload.name !== "string" ||
@@ -78,7 +77,10 @@ export async function getSessionUser(): Promise<SessionUser | null> {
       name: payload.name,
       email: payload.email,
       role: payload.role,
-      semester: typeof payload.semester === "number" ? payload.semester : undefined,
+      semester:
+        typeof payload.semester === "number"
+          ? payload.semester
+          : undefined,
     };
   } catch {
     return null;
